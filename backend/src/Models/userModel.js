@@ -54,10 +54,13 @@ const userSchema = new mongoose.Schema(
       public_id:{type: String}
     },
     passwordChangedAt:{
-     type: Date,
-     passwordResetToken: String,
-     select: false,
-     index: true 
+      type: Date,
+      select: false,
+      index: true
+    },
+    passwordResetToken:{
+      type: String,
+      select: false
     },
     passwordResetExpires:{
       type: Date,

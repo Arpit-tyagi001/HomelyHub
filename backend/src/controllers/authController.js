@@ -147,7 +147,9 @@ const protect = async (req, res, next) => {
     // Step 4 - the token is real, but is the user still there?
     // The account may have been deleted after the token was
     // given. Real ticket, but the person is gone.
-    const currentUser = await User.findById(decoded.id);
+    const currentUser = await User.findById(decoded.id).select(
+      "+passwordChangedAt"
+    );
     if (!currentUser) {
       throw new Error("the user belonging to the token dosen't exists");
     }

@@ -11,6 +11,15 @@ dotenv.config();
 
 const app = express();
 
+app.use(
+  cors({
+    origin: process.env.CLIENT_URL
+      ? process.env.CLIENT_URL.split(",").map((u) => u.trim())
+      : true,
+    credentials: true,
+  })
+);
+
 //express.json
 app.use(express.json({limit: "100mb"}));
 
