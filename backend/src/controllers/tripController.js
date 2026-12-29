@@ -10,9 +10,19 @@ import { planTrip } from "../../AI/tripPlanner.js";
 import {generateDescription} from "../../AI/generateDescription.js"
 import { tripInputSchema, descriptionInputSchema } from "../../AI/validation.js";
 
-const cleanCity = (text) => text.toLowerCase().replaceAll(" ", "")
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const buildLocationRegex = (destination) => {
+  const parts = destination.trim().split(/\s+/).filter(Boolean).map(escapeRegex);
+  if (parts.length === 0) return null;
+  return new RegExp(parts.join("\\s*"), "i");
+};
 
 const createTripPlan = async(req,res) => {
+  const wantsStream =
+    req.query?.stream === "true" ||
+    req.headers.accept?.includes("text/event-stream");
+
   try {
     const parsed = tripInputSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -23,33 +33,50 @@ const createTripPlan = async(req,res) => {
     }
 
     const { destination, budget, days, people, interests } = parsed.data;
-    const plan = await planTrip({
-      destination,
-      budget,
-      days,
-      people,
-      interests,
-    });
-
     const perNight = budget / days;
+    const locationRegex = buildLocationRegex(destination);
 
-    const city = cleanCity(destination);
+    const propertyQuery = {
+      ...(locationRegex
+        ? {
+            $or: [
+              { "address.city": locationRegex },
+              { "address.state": locationRegex },
+              { "address.area": locationRegex },
+            ],
+          }
+        : {}),
+      price: { $lte: perNight },
+      maximumGuest: { $gte: people },
+    };
 
-    const properties = await Property.find({
-      $or:[
-        {"address.city": city},
-        {"address.state": city},
-        {"address.area": city}
-      ],
-      price:{$lte: perNight},
-      maximumGuest:{$gte: Number(people)},
-    }).limit(6);
+    if (wantsStream) {
+      res.setHeader("Content-Type", "text/event-stream");
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Connection", "keep-alive");
+      res.write(`event: status\ndata: ${JSON.stringify({ step: "planning" })}\n\n`);
+    }
 
-    res.status(200).json({
-      status: "success",
-      data:{plan, properties, perNight}
-    })
+    const [plan, properties] = await Promise.all([
+      planTrip({ destination, budget, days, people, interests }),
+      Property.find(propertyQuery).limit(6),
+    ]);
+
+    const payload = { status: "success", data: { plan, properties, perNight } };
+
+    if (wantsStream) {
+      res.write(`event: result\ndata: ${JSON.stringify(payload)}\n\n`);
+      return res.end();
+    }
+
+    res.status(200).json(payload);
   } catch (error) {
+    if (wantsStream && res.headersSent) {
+      res.write(
+        `event: error\ndata: ${JSON.stringify({ message: "Could not create a trip plan" })}\n\n`
+      );
+      return res.end();
+    }
     res.status(500).json({
       status: "fail",
       message:"Could not create a trip plan, please try again"

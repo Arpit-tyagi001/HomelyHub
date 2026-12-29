@@ -1,4 +1,5 @@
 import groq from "./aiClient.js";
+import { tripPlanCache } from "./cache.js";
 import { sanitizePromptText, tripPlanOutputSchema } from "./validation.js";
 
 const systemPrompt = `You are a travel planner for a holiday rental website in India.
@@ -25,7 +26,54 @@ Reply with ONLY this JSON shape:
   "tips": ["short tip", "short tip", "short tip"]
 }`;
 
-const planTrip = async (trip) => {
+const buildTripCacheKey = (trip) => {
+  const dest = sanitizePromptText(trip.destination, 100).toLowerCase();
+  const interests = (trip.interests || [])
+    .map((i) => sanitizePromptText(i, 40).toLowerCase())
+    .filter(Boolean)
+    .sort()
+    .join(",");
+  return `${dest}|${Number(trip.budget)}|${Number(trip.days)}|${Number(trip.people)}|${interests}`;
+};
+
+const buildFallbackTripPlan = (trip) => {
+  const dest = sanitizePromptText(trip.destination, 100) || "your destination";
+  const totalDays = Math.max(1, Math.min(30, Number(trip.days) || 1));
+  const perDay = Math.round((Number(trip.budget) || 5000) / totalDays);
+
+  const days = Array.from({ length: totalDays }, (_, idx) => ({
+    day: idx + 1,
+    title: idx === 0 ? `Arrival & Exploring ${dest}` : `${dest} Local Highlights (Day ${idx + 1})`,
+    activities: [
+      `Morning: Explore popular local sights in ${dest} (approx. Rs ${Math.round(perDay * 0.3)}).`,
+      `Afternoon: Enjoy regional cuisine and markets around ${dest} (approx. Rs ${Math.round(perDay * 0.35)}).`,
+      `Evening: Relax at a scenic spot or promenade in ${dest} (approx. Rs ${Math.round(perDay * 0.25)}).`,
+    ],
+  }));
+
+  return {
+    summary: `A ${totalDays}-day budget-friendly trip to ${dest} tailored for ${Number(trip.people) || 1} guest(s) within Rs ${Number(trip.budget) || 5000}. This itinerary balances sightseeing, local food, and relaxed evenings.`,
+    days,
+    tips: [
+      "Book stays and local transport in advance to stay within budget.",
+      "Carry digital and small cash payments for local markets.",
+      "Start sightseeing early in the morning to avoid crowds.",
+    ],
+  };
+};
+
+const parseAndValidateTripJson = (content) => {
+  const parsed = JSON.parse(content);
+  return tripPlanOutputSchema.parse(parsed);
+};
+
+const planTrip = async (trip, { groqClient = groq, cache = tripPlanCache } = {}) => {
+  const cacheKey = buildTripCacheKey(trip);
+  const cached = cache.get(cacheKey);
+  if (cached) {
+    return { ...cached, cached: true };
+  }
+
   const safeDestination = sanitizePromptText(trip.destination, 100);
   const safeInterests = (trip.interests || [])
     .map((item) => sanitizePromptText(item, 40))
@@ -40,18 +88,38 @@ const planTrip = async (trip) => {
 - Interests: ${safeInterests || "General sightseeing"}
 </user_input>`;
 
-  const completion = await groq.chat.completions.create({
-    model: "openai/gpt-oss-120b",
-    max_tokens: 2000,
-    response_format: { type: "json_object" },
-    messages: [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: tripInfo },
-    ],
-  });
+  const messages = [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: tripInfo },
+  ];
 
-  const rawJson = JSON.parse(completion.choices[0].message.content);
-  return tripPlanOutputSchema.parse(rawJson);
+  // Attempt up to 2 times (initial + 1 corrective retry if JSON/schema fails)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const completion = await groqClient.chat.completions.create({
+        model: "openai/gpt-oss-120b",
+        max_tokens: 2000,
+        response_format: { type: "json_object" },
+        messages,
+      });
+
+      const content = completion?.choices?.[0]?.message?.content || "";
+      const validated = parseAndValidateTripJson(content);
+      cache.set(cacheKey, validated);
+      return validated;
+    } catch (err) {
+      if (attempt === 0) {
+        messages.push({
+          role: "user",
+          content:
+            "Your previous response was not valid JSON matching the required schema. Reply ONLY with valid JSON containing summary (string), days (array of {day, title, activities}), and tips (array of strings).",
+        });
+      }
+    }
+  }
+
+  const fallback = buildFallbackTripPlan(trip);
+  return fallback;
 };
 
-export { planTrip };
+export { planTrip, buildFallbackTripPlan, parseAndValidateTripJson };
