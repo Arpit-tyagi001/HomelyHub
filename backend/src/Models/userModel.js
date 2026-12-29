@@ -20,7 +20,7 @@ const userSchema = new mongoose.Schema(
       trim: true,
       lowercase: true,
       unique: true,
-      validator: [validator.isEmail, "Please enter your email ID"]
+      validate: [validator.isEmail, "Please enter your email ID"]
     },
     password: {
       type: String,

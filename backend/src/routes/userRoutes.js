@@ -12,6 +12,7 @@ import {
   updatePassword,
 } from "../controllers/authController.js";
 import {writeDescription} from "../controllers/tripController.js"
+import { aiRateLimiter } from "../utils/rateLimiter.js";
 
 import { createProperty, getUsersProperties } from "../controllers/propertyController.js";
 
@@ -25,7 +26,7 @@ router.route("/updateMyPassword").patch(protect, updatePassword);
 router.route("/forgotPassword").post(forgotPassword);
 router.route("/resetPassword/:token").patch(resetPassword);
 router.route("/me").get(protect, check);
-router.route("/generateDescription").post(protect, writeDescription)
+router.route("/generateDescription").post(protect, aiRateLimiter, writeDescription)
 
 
 router.route("/newAccommodation").post(protect, createProperty);
